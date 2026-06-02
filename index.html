@@ -466,7 +466,6 @@ let state = {
 
 const STORAGE_KEY = 'geo_review_progress';
 
-// Load progress from localStorage
 function loadProgress() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
@@ -480,56 +479,17 @@ function saveProgress() {
   } catch(e) {}
 }
 
-function getQuestionKey(chapterId, qIndex) {
-  return `${chapterId}_${qIndex}`;
-}
+function getKey(id) { return `k_${id}`; }
 
-function getQuestionStats(key) {
+function getStats(key) {
   return state.progress[key] || { correct: 0, wrong: 0, lastSeen: 0 };
 }
 
-// Build question queue with weak-first priority
-function buildQueue() {
-  let items = [];
-  const selected = state.selectedChapters.length > 0
-    ? QUIZ_DATA.filter(ch => state.selectedChapters.includes(ch.id))
-    : QUIZ_DATA;
-
-  selected.forEach(chapter => {
-    chapter.questions.forEach((q, qi) => {
-      const key = getQuestionKey(chapter.id, qi);
-      const stats = getQuestionStats(key);
-      items.push({
-        chapterId: chapter.id,
-        title: chapter.title,
-        question: q,
-        answer: chapter.answer,
-        images: chapter.images,
-        key: key,
-        stats: stats,
-        weight: calcWeight(stats)
-      });
-    });
-  });
-
-  // Shuffle with weighted priority (weak items appear earlier)
-  items.sort((a, b) => b.weight - a.weight || Math.random() - 0.5);
-
-  // Add some randomness - shuffle top half with bottom half partially
-  const mid = Math.floor(items.length * 0.6);
-  const top = items.slice(0, mid);
-  const bottom = items.slice(mid);
-  shuffle(top);
-  shuffle(bottom);
-  state.queue = [...top, ...bottom];
-  state.currentIndex = 0;
-}
-
 function calcWeight(stats) {
-  if (stats.correct === 0 && stats.wrong === 0) return 5; // unseen
-  if (stats.wrong > stats.correct) return 10; // weak
-  if (stats.correct > 2) return 1; // mastered
-  return 3; // in progress
+  if (stats.correct === 0 && stats.wrong === 0) return 5;
+  if (stats.wrong > stats.correct) return 10;
+  if (stats.correct > 2) return 1;
+  return 3;
 }
 
 function shuffle(arr) {
@@ -539,19 +499,46 @@ function shuffle(arr) {
   }
 }
 
-// Render home screen
+// Each knowledge point = one card
+function buildQueue() {
+  const selected = state.selectedChapters.length > 0
+    ? QUIZ_DATA.filter(ch => state.selectedChapters.includes(ch.id))
+    : QUIZ_DATA;
+
+  let items = selected.map(ch => {
+    const key = getKey(ch.id);
+    const stats = getStats(key);
+    return {
+      id: ch.id,
+      title: ch.title,
+      content: ch.questions.join('\n'),
+      answer: ch.answer,
+      images: ch.images || [],
+      key: key,
+      stats: stats,
+      weight: calcWeight(stats)
+    };
+  });
+
+  items.sort((a, b) => b.weight - a.weight || Math.random() - 0.5);
+  const mid = Math.floor(items.length * 0.6);
+  const top = items.slice(0, mid);
+  const bottom = items.slice(mid);
+  shuffle(top);
+  shuffle(bottom);
+  state.queue = [...top, ...bottom];
+  state.currentIndex = 0;
+}
+
 function renderHome() {
   loadProgress();
-  let total = 0, mastered = 0, weak = 0;
+  const total = QUIZ_DATA.length;
+  let mastered = 0, weak = 0;
 
   QUIZ_DATA.forEach(ch => {
-    ch.questions.forEach((q, qi) => {
-      total++;
-      const key = getQuestionKey(ch.id, qi);
-      const stats = getQuestionStats(key);
-      if (stats.correct > 2) mastered++;
-      else if (stats.wrong > stats.correct && stats.wrong > 0) weak++;
-    });
+    const stats = getStats(getKey(ch.id));
+    if (stats.correct > 2) mastered++;
+    else if (stats.wrong > stats.correct && stats.wrong > 0) weak++;
   });
 
   document.getElementById('statTotal').textContent = total;
@@ -559,20 +546,15 @@ function renderHome() {
   document.getElementById('statWeak').textContent = weak;
   document.getElementById('overallProgress').style.width = total ? (mastered / total * 100) + '%' : '0%';
 
-  // Chapter list
   const listEl = document.getElementById('chapterList');
   listEl.innerHTML = QUIZ_DATA.map(ch => {
-    let chTotal = ch.questions.length;
-    let chDone = 0;
-    ch.questions.forEach((q, qi) => {
-      const stats = getQuestionStats(getQuestionKey(ch.id, qi));
-      if (stats.correct > 2) chDone++;
-    });
+    const stats = getStats(getKey(ch.id));
+    const done = stats.correct > 2;
     const selected = state.selectedChapters.includes(ch.id);
     return `<div class="chapter-item ${selected ? 'selected' : ''}" onclick="toggleChapter(${ch.id})">
       <div class="check"></div>
       <span>${ch.title}</span>
-      <span class="chapter-progress">${chDone}/${chTotal}</span>
+      <span class="chapter-progress">${done ? '✓' : ''}</span>
     </div>`;
   }).join('');
 }
@@ -616,19 +598,18 @@ function updateModeButtons() {
 
 function renderQuestion() {
   if (state.currentIndex >= state.queue.length) {
-    // Quiz complete
     showComplete();
     return;
   }
 
   const item = state.queue[state.currentIndex];
   document.getElementById('cardTitle').textContent = item.title;
-  document.getElementById('questionText').textContent = item.question;
+  document.getElementById('questionText').textContent = item.content;
 
   // Images
   const imgContainer = document.getElementById('questionImages');
   imgContainer.innerHTML = '';
-  if (item.images && item.images.length > 0) {
+  if (item.images.length > 0) {
     item.images.forEach(src => {
       const img = document.createElement('img');
       img.src = src;
@@ -664,7 +645,6 @@ function renderQuestion() {
     testBtns.classList.remove('hidden');
   } else {
     flipHint.classList.remove('hidden');
-    // Click to flip
     document.querySelector('.card').onclick = flipCard;
   }
 }
@@ -688,7 +668,7 @@ function showAnswer() {
 
 function judge(correct) {
   const item = state.queue[state.currentIndex];
-  const stats = getQuestionStats(item.key);
+  const stats = getStats(item.key);
   if (correct) {
     stats.correct++;
   } else {
